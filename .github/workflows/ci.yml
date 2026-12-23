@@ -15,18 +15,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
 
       - name: Testy skryptu
         run: node --test
 
+      # Obraz przypięty do skrótu – nowa wersja actionlint nie zmieni wyniku bez zmiany w repozytorium.
+      # Szablon wskazuje workflow testów aplikacji (./.github/workflows/tests.yml), którego tu nie ma.
       - name: Składnia workflowów (actionlint)
+        env:
+          ACTIONLINT: rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
         run: |
-          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color \
-            .github/workflows/*.yml szablony/latki.yml
+          docker run --rm -v "$PWD:/repo" -w /repo "$ACTIONLINT" -color .github/workflows/*.yml
+          docker run --rm -v "$PWD:/repo" -w /repo "$ACTIONLINT" -color \
+            -ignore 'could not read reusable workflow file' szablony/latki.yml

@@ -122,13 +122,13 @@ jobs:
       # może pisać do repozytorium.
       - name: Kod aplikacji
         if: steps.pauza.outputs.wstrzymane != 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Skrypty łatek
         if: steps.pauza.outputs.wstrzymane != 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.centrala }}
           ref: ${{ inputs.wersja }}
@@ -139,7 +139,7 @@ jobs:
         if: steps.pauza.outputs.wstrzymane != 'true'
         run: echo '/.latki-narzedzia/' >> .git/info/exclude
 
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: steps.pauza.outputs.wstrzymane != 'true' && inputs.php != ''
         with:
           php-version: ${{ inputs.php }}
@@ -147,7 +147,7 @@ jobs:
           coverage: none
           tools: composer:v2
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.pauza.outputs.wstrzymane != 'true'
         with:
           node-version: ${{ inputs.node }}
