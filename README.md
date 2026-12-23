@@ -63,8 +63,12 @@ nie blokują scalenia tych, które się dało – trafiają do zgłoszenia.
    „Allow GitHub Actions to create and approve pull requests”**.
 3. Na początek bez auto-scalenia: przejrzyj kilka PR-ów z łatkami. Potem
    **Settings → Secrets and variables → Actions → Variables → `LATKI_AUTOSCALANIE` = `true`**.
-4. Test: **Actions → Łatki bezpieczeństwa → Run workflow** na gałęzi innej niż `main`
-   (PR powstanie do tej gałęzi, bez scalenia i bez zgłoszenia).
+4. Test przed scaleniem do `main` (ręczne „Run workflow” działa dopiero, gdy workflow jest
+   w gałęzi domyślnej): na gałęzi z nowym plikiem dodaj tymczasowo wyzwalacz
+   `push: branches: [<ta gałąź>]` i wypchnij ją. Przebieg zrobi PR do tej gałęzi – bez scalenia,
+   wdrożenia i zgłoszenia. Przed scaleniem usuń tymczasowy wyzwalacz.
+   Po scaleniu: **Actions → Łatki bezpieczeństwa → Run workflow** (przy wyłączonym
+   `LATKI_AUTOSCALANIE` powstaje tylko PR do ręcznego przejrzenia).
 
 Opcjonalne wejścia `poprawka.yml`: `php_rozszerzenia`, `karencja_godzin` (domyślnie 24),
 `katalogi` (zamiast wykrywania, np. `composer:backend npm:frontend`).
