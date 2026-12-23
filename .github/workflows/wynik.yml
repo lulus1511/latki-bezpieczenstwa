@@ -1,0 +1,150 @@
+# Łatki bezpieczeństwa – część 2: wynik testów w PR-ze, scalenie, wdrożenie i zgłoszenie.
+# Wywoływany z repozytorium aplikacji po części 1 (poprawka.yml) i testach aplikacji.
+#
+#   - status "Testy (Łatki)" przy commicie poprawki i komentarz w PR-ze,
+#   - scalenie: tylko gdy PR spełnia warunki auto-scalenia, testy przeszły i przebieg jest na main;
+#     scalamy dokładnie przetestowany commit (gdyby ktoś coś dopchnął, scalenie zostanie odrzucone),
+#   - wdrożenie: scalenie tokenem GITHUB_TOKEN nie uruchamia workflowów "push", więc workflow
+#     wdrożenia aplikacji jest wołany jawnie (workflow_dispatch),
+#   - zgłoszenie z etykietą "latki-do-recznej": otwierane/uzupełniane, gdy coś wymaga człowieka
+#     (podatność bez poprawki w zakresie wersji, nieudane testy poprawki, błąd przebiegu),
+#     zamykane samo po pierwszym przebiegu, w którym nic takiego nie ma.
+name: Łatki – wynik
+
+on:
+  workflow_call:
+    inputs:
+      poprawka:
+        description: Wynik zadania "poprawka" (needs.poprawka.result)
+        type: string
+        required: true
+      pr:
+        type: string
+        default: ''
+      sha:
+        type: string
+        default: ''
+      auto:
+        type: string
+        default: 'false'
+      testy:
+        description: Wynik testów aplikacji (needs.testy.result)
+        type: string
+        default: ''
+      podsumowanie:
+        type: string
+        default: ''
+      reczne:
+        type: string
+        default: '0'
+      reczne_md:
+        type: string
+        default: ''
+      wstrzymane:
+        type: string
+        default: ''
+      wdrozenie:
+        description: Plik workflow wdrożenia aplikacji uruchamiany po scaleniu (pusty = bez wdrożenia)
+        type: string
+        default: ''
+      wdrozenie_pola:
+        description: Pola dla workflow wdrożenia, np. "action=deploy" (rozdzielone spacjami)
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  wynik:
+    name: Wynik
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write       # scalenie PR-a
+      pull-requests: write  # komentarz i scalenie
+      statuses: write       # status "Testy (Łatki)"
+      actions: write        # uruchomienie wdrożenia po scaleniu
+      issues: write         # zgłoszenie "latki-do-recznej"
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      POPRAWKA: ${{ inputs.poprawka }}
+      PR: ${{ inputs.pr }}
+      SHA: ${{ inputs.sha }}
+      AUTO: ${{ inputs.auto }}
+      TESTS: ${{ inputs.testy }}
+      PODSUMOWANIE: ${{ inputs.podsumowanie }}
+      RECZNE: ${{ inputs.reczne }}
+      RECZNE_MD: ${{ inputs.reczne_md }}
+      WDROZENIE: ${{ inputs.wdrozenie }}
+      POLA: ${{ inputs.wdrozenie_pola }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      CHECK: Testy (Łatki)
+    steps:
+      - name: Wynik testów w PR-ze
+        if: inputs.sha != ''
+        run: |
+          if [ "$TESTS" = success ]; then state=success; desc="Testy przeszły"; else state=failure; desc="Testy: ${TESTS:-brak}"; fi
+          gh api "repos/$GH_REPO/statuses/$SHA" -f state="$state" -f context="$CHECK" \
+            -f description="$desc" -f target_url="$RUN_URL" >/dev/null
+          [ -n "$PR" ] || exit 0
+          if [ "$TESTS" != success ]; then
+            msg="Testy **nie przeszły** ([przebieg]($RUN_URL)) – poprawka wymaga ręcznej pracy na tej gałęzi. Nie scalaj bez naprawy."
+          elif [ "$AUTO" = true ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            msg="Testy przeszły ([przebieg]($RUN_URL)) – scalam${WDROZENIE:+ i uruchamiam wdrożenie ($WDROZENIE)}."
+          else
+            msg="Testy przeszły ([przebieg]($RUN_URL)). PR czeka na ręczne scalenie."
+          fi
+          gh pr comment "$PR" --body "$msg"
+
+      - name: Scalenie i wdrożenie
+        if: >-
+          inputs.auto == 'true' && inputs.testy == 'success' && inputs.pr != ''
+          && github.ref == 'refs/heads/main'
+        run: |
+          gh pr merge "$PR" --merge --match-head-commit "$SHA" --delete-branch
+          echo "Scalono PR #$PR." >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$WDROZENIE" ]; then
+            fields=()
+            for f in $POLA; do fields+=(-f "$f"); done
+            gh workflow run "$WDROZENIE" --ref main "${fields[@]}"
+            echo "Uruchomiono wdrożenie: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/$WDROZENIE" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Zgłoszenie do ręcznej naprawy
+        if: inputs.wstrzymane != 'true' && github.ref == 'refs/heads/main'
+        run: |
+          LABEL=latki-do-recznej
+          gh label create "$LABEL" --color B60205 \
+            --description "Łatki bezpieczeństwa: podatności, których automat nie naprawi" --force >/dev/null
+          OPEN="$(gh issue list --label "$LABEL" --state open --json number --jq '.[0].number // empty')"
+          TODAY="$(date -u +%Y-%m-%d)"
+
+          problems=""
+          add() { problems="$problems$1"$'\n\n'; }
+          [ "$POPRAWKA" = success ] || add "- Przebieg łatek zakończył się wynikiem **${POPRAWKA:-nieznanym}** – sprawdź log."
+          if [ -n "$SHA" ] && [ "$TESTS" != success ]; then
+            add "- Testy poprawki nie przeszły${PR:+ (PR #$PR)} – poprawka wymaga ręcznej pracy."
+          fi
+          if [ "${RECZNE:-0}" != 0 ] && [ -n "$RECZNE_MD" ]; then
+            add "**Podatności bez automatycznej poprawki:**"$'\n\n'"$RECZNE_MD"
+          fi
+
+          if [ -n "$problems" ]; then
+            # Ten sam zestaw problemów co ostatnio – bez nowego komentarza (codzienny przebieg nie spamuje)
+            STATE="$(printf '%s' "$problems" | sha256sum | cut -c1-16)"
+            BODY="$(printf 'Łatki bezpieczeństwa z %s – potrzebny człowiek.\n\n%s\nWynik automatu: %s\nPrzebieg: %s\n\nZgłoszenie zamknie się samo po pierwszym przebiegu bez takich problemów.\n\n<!-- latki-stan: %s -->\n' \
+              "$TODAY" "$problems" "${PODSUMOWANIE:-–}" "$RUN_URL" "$STATE")"
+            if [ -n "$OPEN" ]; then
+              LAST="$(gh issue view "$OPEN" --json body,comments --jq '([.body] + [.comments[].body]) | last')"
+              if printf '%s' "$LAST" | grep -q "latki-stan: $STATE"; then
+                echo "Zgłoszenie #$OPEN: bez zmian od ostatniego przebiegu."
+              else
+                gh issue comment "$OPEN" --body "$BODY"
+              fi
+            else
+              gh issue create --title "Łatki bezpieczeństwa: do ręcznej naprawy ($TODAY)" --label "$LABEL" --body "$BODY"
+            fi
+          elif [ -n "$OPEN" ]; then
+            gh issue close "$OPEN" --comment "Łatki z $TODAY: nic nie wymaga ręcznej naprawy. $RUN_URL"
+          fi

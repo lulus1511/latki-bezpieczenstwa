@@ -1,0 +1,198 @@
+# Łatki bezpieczeństwa – część 1: audyt, aktualizacja plików blokad, gałąź i PR.
+# Wywoływany z repozytorium aplikacji (szablon: szablony/latki.yml), opis całości: README.md.
+#
+#   1. Wyłącznik globalny: plik PAUZA w gałęzi main repozytorium centralnego wstrzymuje łatki
+#      we wszystkich aplikacjach (gdy nie da się tego sprawdzić – też wstrzymuje).
+#   2. skrypty/latki.mjs: audyt Composera i npm we wszystkich plikach blokad, aktualizacja tylko
+#      podatnych paczek w dozwolonych zakresach wersji, z karencją nowych wersji, ponowny audyt.
+#   3. Gdy coś się poprawiło: gałąź security/auto-<data>, PR z etykietą security-autofix i status
+#      "Testy (Łatki)" w toku. Testy aplikacji i scalenie – kolejne zadania w workflow aplikacji.
+name: Łatki – poprawka
+
+on:
+  workflow_call:
+    inputs:
+      php:
+        description: Wersja PHP dla Composera (pusta = bez PHP; potrzebna, gdy jest composer.lock)
+        type: string
+        default: '8.4'
+      php_rozszerzenia:
+        description: Rozszerzenia PHP (Composer sprawdza wymagania ext-* paczek)
+        type: string
+        default: 'intl, gd, zip, bcmath, exif, pdo_sqlite, pdo_mysql'
+      node:
+        description: Wersja Node.js dla npm
+        type: string
+        default: '22'
+      autoscalanie:
+        description: Auto-scalenie po zielonych testach (w aplikacji – zmienna repozytorium LATKI_AUTOSCALANIE)
+        type: boolean
+        default: false
+      karencja_godzin:
+        description: Ile godzin nowa wersja paczki musi być w rejestrze, zanim trafi do poprawki
+        type: number
+        default: 24
+      katalogi:
+        description: Zamiast wykrywania – lista "composer:backend npm:frontend npm:." (rozdzielona spacjami)
+        type: string
+        default: ''
+      centrala:
+        description: Repozytorium centralne (skrypty i wyłącznik PAUZA)
+        type: string
+        default: lulus1511/latki-bezpieczenstwa
+      wersja:
+        description: Wersja skryptów z repozytorium centralnego – ta sama co w "uses:" workflow aplikacji
+        type: string
+        default: v1
+    outputs:
+      pr:
+        description: Numer PR-a z poprawką (pusty, gdy nie powstał)
+        value: ${{ jobs.poprawka.outputs.pr }}
+      sha:
+        description: Commit poprawki do przetestowania (pusty, gdy nie ma poprawki)
+        value: ${{ jobs.poprawka.outputs.sha }}
+      auto:
+        description: '"true", gdy PR spełnia warunki auto-scalenia'
+        value: ${{ jobs.poprawka.outputs.auto }}
+      podsumowanie:
+        value: ${{ jobs.poprawka.outputs.podsumowanie }}
+      reczne:
+        description: Liczba paczek do ręcznej naprawy
+        value: ${{ jobs.poprawka.outputs.reczne }}
+      reczne_md:
+        description: Lista paczek do ręcznej naprawy (Markdown)
+        value: ${{ jobs.poprawka.outputs.reczne_md }}
+      wstrzymane:
+        description: '"true", gdy łatki są wstrzymane wyłącznikiem globalnym'
+        value: ${{ jobs.poprawka.outputs.wstrzymane }}
+
+permissions: {}
+
+jobs:
+  poprawka:
+    name: Poprawka (PR)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write       # wypchnięcie gałęzi security/auto-*
+      pull-requests: write  # PR
+      issues: write         # etykieta security-autofix (etykiety należą do API zgłoszeń)
+      statuses: write       # status "Testy (Łatki)" = w toku, do czasu wyniku testów
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+      sha: ${{ steps.pr.outputs.sha }}
+      auto: ${{ steps.latki.outputs.auto }}
+      podsumowanie: ${{ steps.pauza.outputs.podsumowanie || steps.pr.outputs.podsumowanie || steps.latki.outputs.podsumowanie }}
+      reczne: ${{ steps.latki.outputs.reczne }}
+      reczne_md: ${{ steps.latki.outputs.reczne_md }}
+      wstrzymane: ${{ steps.pauza.outputs.wstrzymane }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      # PR do gałęzi, na której uruchomiono przebieg: cyklicznie – main; ręcznie na innej gałęzi = test
+      # (PR do tej gałęzi, nigdy auto-scalenia)
+      BASE: ${{ github.ref_name }}
+      AUTOMERGE: ${{ inputs.autoscalanie }}
+      MIN_AGE_HOURS: ${{ inputs.karencja_godzin }}
+      LATKI_KATALOGI: ${{ inputs.katalogi }}
+      CENTRALA: ${{ inputs.centrala }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      CHECK: Testy (Łatki)
+    steps:
+      - name: Wyłącznik globalny (PAUZA)
+        id: pauza
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$CENTRALA/contents/PAUZA?ref=main")"
+          case "$code" in
+            404)
+              echo "Wyłącznik globalny nie jest ustawiony – łatki działają." ;;
+            200)
+              echo "wstrzymane=true" >> "$GITHUB_OUTPUT"
+              echo "podsumowanie=wstrzymane – w $CENTRALA jest plik PAUZA" >> "$GITHUB_OUTPUT"
+              echo "### Łatki wstrzymane wyłącznikiem globalnym (plik PAUZA w $CENTRALA)" >> "$GITHUB_STEP_SUMMARY" ;;
+            *)
+              echo "::warning::Nie udało się sprawdzić wyłącznika globalnego (HTTP $code) – na wszelki wypadek bez zmian."
+              echo "wstrzymane=true" >> "$GITHUB_OUTPUT"
+              echo "podsumowanie=wstrzymane – nie udało się sprawdzić wyłącznika globalnego (HTTP $code)" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      # Bez tokenu zapisanego w .git/config – Composer i npm pracują bez dostępu do niego;
+      # token jest podawany dopiero przy wypychaniu gałęzi. Akcje przypięte do SHA – ten workflow
+      # może pisać do repozytorium.
+      - name: Kod aplikacji
+        if: steps.pauza.outputs.wstrzymane != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Skrypty łatek
+        if: steps.pauza.outputs.wstrzymane != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ inputs.centrala }}
+          ref: ${{ inputs.wersja }}
+          path: .latki-narzedzia
+          persist-credentials: false
+
+      - name: Skrypty poza commitem
+        if: steps.pauza.outputs.wstrzymane != 'true'
+        run: echo '/.latki-narzedzia/' >> .git/info/exclude
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: steps.pauza.outputs.wstrzymane != 'true' && inputs.php != ''
+        with:
+          php-version: ${{ inputs.php }}
+          extensions: ${{ inputs.php_rozszerzenia }}
+          coverage: none
+          tools: composer:v2
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.pauza.outputs.wstrzymane != 'true'
+        with:
+          node-version: ${{ inputs.node }}
+
+      - name: Audyt i aktualizacja podatnych paczek
+        id: latki
+        if: steps.pauza.outputs.wstrzymane != 'true'
+        run: node .latki-narzedzia/skrypty/latki.mjs przygotuj "$RUNNER_TEMP/latki"
+
+      - name: Gałąź i PR
+        id: pr
+        if: steps.latki.outputs.create == 'true'
+        env:
+          TITLE: ${{ steps.latki.outputs.title }}
+          AUTO: ${{ steps.latki.outputs.auto }}
+        run: |
+          W="$RUNNER_TEMP/latki"
+          REMOTE="https://x-access-token:${GH_TOKEN}@${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}.git"
+          BRANCH="security/auto-$(date -u +%Y-%m-%d)"
+          # Druga poprawka tego samego dnia (np. uruchomienie ręczne) – gałąź z godziną
+          if [ -n "$(git ls-remote --heads "$REMOTE" "refs/heads/$BRANCH")" ]; then
+            BRANCH="$BRANCH-$(date -u +%H%M%S)"
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add --pathspec-from-file="$W/pliki.txt"
+          git commit -q -F "$W/commit-msg.txt"
+          git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH"
+          SHA="$(git rev-parse HEAD)"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+          gh label create security-autofix --color 0E8A16 \
+            --description "PR z automatyczną poprawką bezpieczeństwa (łatki)" --force >/dev/null
+          if URL="$(gh pr create --base "$BASE" --head "$BRANCH" --title "$TITLE" --body-file "$W/pr-body.md" --label security-autofix)"; then
+            PR="${URL##*/}"
+            echo "pr=$PR" >> "$GITHUB_OUTPUT"
+            gh api "repos/$GH_REPO/statuses/$SHA" -f state=pending -f context="$CHECK" \
+              -f description="Testy w toku" -f target_url="$RUN_URL" >/dev/null
+            if [ "$AUTO" = true ]; then how="scali się sam po zielonych testach"; else how="do ręcznego scalenia po testach"; fi
+            echo "podsumowanie=PR #$PR – $TITLE ($how): $URL" >> "$GITHUB_OUTPUT"
+            echo "### Otwarto [PR #$PR]($URL) – $how" >> "$GITHUB_STEP_SUMMARY"
+          else
+            COMPARE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$BRANCH?expand=1"
+            HINT='Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests"'
+            echo "::error title=PR nie został utworzony::Gałąź $BRANCH jest wypchnięta, ale GitHub odrzucił utworzenie PR-a. Włącz $HINT albo otwórz PR ręcznie: $COMPARE"
+            echo "podsumowanie=gałąź $BRANCH wypchnięta, ale PR się nie utworzył (włącz $HINT) – otwórz go ręcznie: $COMPARE" >> "$GITHUB_OUTPUT"
+          fi

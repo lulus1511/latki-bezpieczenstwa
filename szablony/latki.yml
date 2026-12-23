@@ -1,0 +1,66 @@
+# Łatki bezpieczeństwa – codzienna automatyczna aktualizacja podatnych zależności (Composer, npm).
+# Logika i opis: https://github.com/lulus1511/latki-bezpieczenstwa (wersja v1).
+#
+# Skopiuj do .github/workflows/latki.yml w repozytorium aplikacji i dopasuj miejsca oznaczone DOPASUJ.
+# Wymagania aplikacji (README repozytorium centralnego, sekcja "Podłączenie aplikacji"):
+#   - workflow testów wywoływalny z innych workflowów (on: workflow_call z wejściem "ref"),
+#   - workflow wdrożenia uruchamiany ręcznie (on: workflow_dispatch) – albo pusty "wdrozenie",
+#   - Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests",
+#   - zmienna repozytorium LATKI_AUTOSCALANIE = true, gdy poprawki mają się scalać i wdrażać same.
+name: Łatki bezpieczeństwa
+
+on:
+  schedule:
+    - cron: '17 5 * * *' # codziennie 6:17 czasu polskiego zimą, 7:17 latem
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: latki-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  poprawka:
+    uses: lulus1511/latki-bezpieczenstwa/.github/workflows/poprawka.yml@v1
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      statuses: write
+    with:
+      php: '8.4'   # DOPASUJ: wersja PHP z produkcji; '' gdy aplikacja nie ma Composera
+      node: '22'   # DOPASUJ
+      autoscalanie: ${{ vars.LATKI_AUTOSCALANIE == 'true' }}
+
+  testy:
+    needs: poprawka
+    if: needs.poprawka.outputs.sha != ''
+    uses: ./.github/workflows/tests.yml # DOPASUJ: workflow testów aplikacji (workflow_call, wejście "ref")
+    permissions:
+      contents: read
+    with:
+      ref: ${{ needs.poprawka.outputs.sha }}
+
+  wynik:
+    needs: [poprawka, testy]
+    if: always()
+    uses: lulus1511/latki-bezpieczenstwa/.github/workflows/wynik.yml@v1
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+      actions: write
+      issues: write
+    with:
+      poprawka: ${{ needs.poprawka.result }}
+      pr: ${{ needs.poprawka.outputs.pr }}
+      sha: ${{ needs.poprawka.outputs.sha }}
+      auto: ${{ needs.poprawka.outputs.auto }}
+      testy: ${{ needs.testy.result }}
+      podsumowanie: ${{ needs.poprawka.outputs.podsumowanie }}
+      reczne: ${{ needs.poprawka.outputs.reczne }}
+      reczne_md: ${{ needs.poprawka.outputs.reczne_md }}
+      wstrzymane: ${{ needs.poprawka.outputs.wstrzymane }}
+      wdrozenie: deploy.yml # DOPASUJ: workflow wdrożenia (workflow_dispatch); '' = bez wdrożenia
+      wdrozenie_pola: ''    # DOPASUJ: pola dla wdrożenia, np. 'action=deploy'
